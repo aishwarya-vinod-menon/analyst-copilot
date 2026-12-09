@@ -1,0 +1,16 @@
+[project]
+name = "analyst-copilot"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "httpx>=0.29.0",
+    "lxml>=6.2.1",
+    "pandas>=3.1.2",
+    "pgvector>=0.5.1",
+    "psycopg[binary]>=3.3.10",
+    "python-dotenv>=1.2.4",
+    "sentence-transformers>=6.3.0",
+]
