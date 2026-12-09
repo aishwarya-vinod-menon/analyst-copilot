@@ -81,25 +81,45 @@ def load_ticker_map(client: SecClient) -> dict[str, int]:
     return {row["ticker"].upper(): int(row["cik_str"]) for row in data.values()}
 
 
-def recent_filings(submissions: dict, forms: set[str], since: date) -> list[dict]:
-    recent = submissions["filings"]["recent"]
+def _matching(block: dict, forms: set[str], since: date) -> list[dict]:
     out = []
-    for i, form in enumerate(recent["form"]):
+    for i, form in enumerate(block["form"]):
         if form not in forms:
             continue
-        filed = date.fromisoformat(recent["filingDate"][i])
+        filed = date.fromisoformat(block["filingDate"][i])
         if filed < since:
             continue
         out.append(
             {
                 "form": form,
-                "accession": recent["accessionNumber"][i],
-                "filing_date": recent["filingDate"][i],
-                "period": recent["reportDate"][i] or recent["filingDate"][i],
-                "primary_doc": recent["primaryDocument"][i],
+                "accession": block["accessionNumber"][i],
+                "filing_date": block["filingDate"][i],
+                "period": block["reportDate"][i] or block["filingDate"][i],
+                "primary_doc": block["primaryDocument"][i],
             }
         )
     return out
+
+
+def company_filings(client: "SecClient", submissions: dict, forms: set[str], since: date) -> list[dict]:
+    """Filings of the wanted forms since `since`.
+
+    The submissions JSON lists only the latest ~1,000 filings under "recent". Companies that file
+    a lot (banks issue many prospectuses) push older 10-Ks off that list, so we also read the
+    older pages listed under "files" when their date range overlaps ours.
+    """
+    found = _matching(submissions["filings"]["recent"], forms, since)
+    for page in submissions["filings"].get("files", []):
+        if date.fromisoformat(page["filingTo"]) < since:
+            continue
+        older = client.get(f"https://data.sec.gov/submissions/{page['name']}").json()
+        found += _matching(older, forms, since)
+    seen, unique = set(), []
+    for f in found:
+        if f["accession"] not in seen:
+            seen.add(f["accession"])
+            unique.append(f)
+    return unique
 
 
 def already_downloaded() -> set[str]:
@@ -142,7 +162,7 @@ def main() -> int:
                 continue
 
             subs = client.get(SUBMISSIONS_URL.format(cik=cik)).json()
-            filings = recent_filings(subs, forms, since)
+            filings = company_filings(client, subs, forms, since)
             company = subs.get("name", ticker)
             sic = subs.get("sic")
             print(f"[{ticker}] {company}: {len(filings)} filings since {since}")
