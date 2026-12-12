@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "ingest"))
 from answer import answer  # noqa: E402
 from llm import DEFAULT_MODEL, complete  # noqa: E402
 from load_db import connect, load_model  # noqa: E402
+from router import Router  # noqa: E402
 
 DATA_URL = "https://huggingface.co/datasets/PatronusAI/financebench/resolve/main/financebench_merged.jsonl"
 DATA_PATH = ROOT / "evals" / "data" / "financebench.jsonl"
@@ -175,6 +176,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=["vector", "keyword", "hybrid"], default="vector")
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--route", action="store_true", help="filter search by company/period first")
     ap.add_argument("--limit", type=int, help="only run the first N in-corpus questions")
     ap.add_argument("--note", default="", help="short label for this run in summary.md")
     args = ap.parse_args()
@@ -199,7 +201,9 @@ def main() -> int:
         return 1
 
     embed_model = load_model()
-    run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}_k{args.k}_{args.model}"
+    router = Router(conn) if args.route else None
+    tag = "_route" if args.route else ""
+    run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}{tag}_k{args.k}_{args.model}"
     RESULTS.mkdir(parents=True, exist_ok=True)
     out_path = RESULTS / f"{run_id}.jsonl"
 
@@ -209,7 +213,7 @@ def main() -> int:
     with out_path.open("w", encoding="utf-8") as out:
         for i, (r, gold_acc) in enumerate(runnable, 1):
             q = r["question"]
-            res = answer(q, conn, embed_model, args.k, args.mode, args.model)
+            res = answer(q, conn, embed_model, args.k, args.mode, args.model, router=router)
             gold_nodash = gold_acc.replace("-", "")
             d_hit = any(s["chunk_id"].split("-")[0] == gold_nodash for s in res["sources"])
             e_hit = evidence_hit(r.get("evidence"), res["sources"])
@@ -233,7 +237,7 @@ def main() -> int:
                 "retrieved": [{k: s[k] for k in ("chunk_id", "ticker", "form", "period", "section", "score")}
                               for s in res["sources"]],
                 "input_tokens": res["input_tokens"], "output_tokens": res["output_tokens"],
-                "truncated": res.get("truncated", False),
+                "truncated": res.get("truncated", False), "route": res.get("route"),
                 "cost_usd": res["cost_usd"], "total_ms": res["total_ms"],
             }, default=str) + "\n")
             out.flush()
@@ -265,7 +269,7 @@ def main() -> int:
             "| Date | Run | n | Correct | Refused | Doc hit@k | Evidence hit@k | p50 / p95 s | $/question | Note |\n"
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n", encoding="utf-8")
     with summary.open("a", encoding="utf-8") as f:
-        f.write(f"| {datetime.now():%Y-%m-%d} | {args.mode}, k={args.k}, {args.model} | {n} | "
+        f.write(f"| {datetime.now():%Y-%m-%d} | {args.mode}{' + route' if args.route else ''}, k={args.k}, {args.model} | {n} | "
                 f"{pct(totals['correct'])} | {pct(totals['refused'])} | {pct(totals['doc_hit'])} | "
                 f"{pct(totals['evidence_hit'])} | {p50 / 1000:.1f} / {p95 / 1000:.1f} | "
                 f"{cost / n:.5f} | {args.note} |\n")

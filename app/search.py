@@ -24,32 +24,49 @@ from load_db import connect, load_model  # noqa: E402
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "  # recommended for bge models
 
 
-def vector_search(conn, model, query: str, k: int, ticker: str | None):
+def _filters(ticker: str | None = None, tickers: list[str] | None = None,
+             accessions: list[str] | None = None) -> tuple[str, list]:
+    """SQL conditions + params for optional company and filing filters."""
+    conds, params = [], []
+    tick = [t.upper() for t in (tickers or [])] + ([ticker.upper()] if ticker else [])
+    if tick:
+        conds.append("ticker = ANY(%s)")
+        params.append(tick)
+    if accessions:
+        conds.append("accession = ANY(%s)")
+        params.append(list(accessions))
+    return " AND ".join(conds), params
+
+
+def vector_search(conn, model, query: str, k: int, ticker: str | None = None,
+                  tickers: list[str] | None = None, accessions: list[str] | None = None):
     qv = model.encode([QUERY_PREFIX + query], normalize_embeddings=True)[0]
-    sql = """SELECT chunk_id, ticker, form, period, section, subsection, is_table, text,
-                    1 - (embedding <=> %s) AS score
-             FROM chunks {where}
-             ORDER BY embedding <=> %s LIMIT %s"""
-    if ticker:
-        where, params = "WHERE ticker = %s", [qv, ticker.upper(), qv, k]
-    else:
-        where, params = "", [qv, qv, k]
-    return conn.execute(sql.format(where=where), params).fetchall()
+    cond, fparams = _filters(ticker, tickers, accessions)
+    where = f"WHERE {cond}" if cond else ""
+    sql = f"""SELECT chunk_id, ticker, form, period, section, subsection, is_table, text,
+                     1 - (embedding <=> %s) AS score
+              FROM chunks {where}
+              ORDER BY embedding <=> %s LIMIT %s"""
+    return conn.execute(sql, [qv, *fparams, qv, k]).fetchall()
 
 
-def keyword_search(conn, query: str, k: int, ticker: str | None):
-    sql = """SELECT chunk_id, ticker, form, period, section, subsection, is_table, text,
-                    ts_rank_cd(tsv, q) AS score
-             FROM chunks, websearch_to_tsquery('english', %s) q
-             WHERE tsv @@ q {extra}
-             ORDER BY score DESC LIMIT %s"""
-    extra, params = ("AND ticker = %s", [query, ticker.upper(), k]) if ticker else ("", [query, k])
-    return conn.execute(sql.format(extra=extra), params).fetchall()
+def keyword_search(conn, query: str, k: int, ticker: str | None = None,
+                   tickers: list[str] | None = None, accessions: list[str] | None = None):
+    cond, fparams = _filters(ticker, tickers, accessions)
+    extra = f"AND {cond}" if cond else ""
+    sql = f"""SELECT chunk_id, ticker, form, period, section, subsection, is_table, text,
+                     ts_rank_cd(tsv, q) AS score
+              FROM chunks, websearch_to_tsquery('english', %s) q
+              WHERE tsv @@ q {extra}
+              ORDER BY score DESC LIMIT %s"""
+    return conn.execute(sql, [query, *fparams, k]).fetchall()
 
 
-def hybrid_search(conn, model, query: str, k: int, ticker: str | None, pool: int = 50, rrf_k: int = 60):
-    vec = vector_search(conn, model, query, pool, ticker)
-    kw = keyword_search(conn, query, pool, ticker)
+def hybrid_search(conn, model, query: str, k: int, ticker: str | None = None,
+                  tickers: list[str] | None = None, accessions: list[str] | None = None,
+                  pool: int = 50, rrf_k: int = 60):
+    vec = vector_search(conn, model, query, pool, ticker, tickers, accessions)
+    kw = keyword_search(conn, query, pool, ticker, tickers, accessions)
     scores: dict[str, float] = {}
     rows: dict[str, tuple] = {}
     for results in (vec, kw):

@@ -21,6 +21,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "ingest"))
 
 from llm import DEFAULT_MODEL, complete  # noqa: E402
+from router import Route, Router  # noqa: E402
 from load_db import connect, load_model  # noqa: E402
 from search import hybrid_search, keyword_search, vector_search  # noqa: E402
 
@@ -40,13 +41,17 @@ Rules:
 - Be concise: the answer first, then at most a few sentences of support."""
 
 
-def retrieve(conn, model, question: str, k: int, mode: str, ticker: str | None = None):
+def retrieve(conn, model, question: str, k: int, mode: str, ticker: str | None = None,
+             route: Route | None = None):
+    f = {"ticker": ticker}
+    if route is not None:
+        f |= {"tickers": route.tickers or None, "accessions": route.accessions}
     if mode == "vector":
-        rows = vector_search(conn, model, question, k, ticker)
+        rows = vector_search(conn, model, question, k, **f)
     elif mode == "keyword":
-        rows = keyword_search(conn, question, k, ticker)
+        rows = keyword_search(conn, question, k, **f)
     else:
-        rows = hybrid_search(conn, model, question, k, ticker)
+        rows = hybrid_search(conn, model, question, k, **f)
     keys = ["chunk_id", "ticker", "form", "period", "section", "subsection", "is_table", "text", "score"]
     return [dict(zip(keys, r)) for r in rows]
 
@@ -61,9 +66,11 @@ def build_prompt(question: str, sources: list[dict]) -> str:
 
 
 def answer(question: str, conn, embed_model, k: int = 8, mode: str = "vector",
-           llm_model: str = DEFAULT_MODEL, ticker: str | None = None) -> dict:
+           llm_model: str = DEFAULT_MODEL, ticker: str | None = None,
+           router: Router | None = None) -> dict:
     t0 = time.perf_counter()
-    sources = retrieve(conn, embed_model, question, k, mode, ticker)
+    route = router.route(question) if router else None
+    sources = retrieve(conn, embed_model, question, k, mode, ticker, route)
     retrieval_ms = int((time.perf_counter() - t0) * 1000)
 
     result = complete(build_prompt(question, sources), system=SYSTEM, model=llm_model, max_tokens=4000)
@@ -78,6 +85,7 @@ def answer(question: str, conn, embed_model, k: int = 8, mode: str = "vector",
         "model": llm_model,
         "mode": mode,
         "k": k,
+        "route": route.describe() if route else "off",
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
         "truncated": result.stop_reason == "max_tokens",
@@ -95,11 +103,14 @@ def main() -> int:
     ap.add_argument("--mode", choices=["vector", "keyword", "hybrid"], default="vector")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--ticker")
+    ap.add_argument("--no-route", action="store_true", help="skip the company/period router")
     args = ap.parse_args()
 
     conn = connect()
     embed_model = load_model()
-    out = answer(args.question, conn, embed_model, args.k, args.mode, args.model, args.ticker)
+    router = None if args.no_route else Router(conn)
+    out = answer(args.question, conn, embed_model, args.k, args.mode, args.model, args.ticker, router)
+    print(f"\nRoute: {out['route']}")
 
     print("\n" + out["answer"] + "\n")
     print("Sources:")

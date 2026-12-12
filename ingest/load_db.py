@@ -79,6 +79,14 @@ def connect() -> psycopg.Connection:
     conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
     conn.commit()
     register_vector(conn)
+    # HNSW returns its ~40 nearest neighbours and only then applies WHERE filters, so a tight
+    # filter (one filing out of 540) can leave few or no rows. Iterative scans keep walking the
+    # index until enough rows pass the filter (pgvector >= 0.8); strict_order keeps exact ranking.
+    try:
+        conn.execute("SET hnsw.iterative_scan = strict_order")
+        conn.commit()
+    except psycopg.Error:
+        conn.rollback()
     return conn
 
 
