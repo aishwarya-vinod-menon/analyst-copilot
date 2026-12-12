@@ -66,7 +66,7 @@ def answer(question: str, conn, embed_model, k: int = 8, mode: str = "vector",
     sources = retrieve(conn, embed_model, question, k, mode, ticker)
     retrieval_ms = int((time.perf_counter() - t0) * 1000)
 
-    result = complete(build_prompt(question, sources), system=SYSTEM, model=llm_model)
+    result = complete(build_prompt(question, sources), system=SYSTEM, model=llm_model, max_tokens=4000)
     cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", result.text) if 0 < int(n) <= len(sources)})
 
     return {
@@ -80,6 +80,7 @@ def answer(question: str, conn, embed_model, k: int = 8, mode: str = "vector",
         "k": k,
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
+        "truncated": result.stop_reason == "max_tokens",
         "cost_usd": result.cost_usd,
         "retrieval_ms": retrieval_ms,
         "llm_ms": result.latency_ms,

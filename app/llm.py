@@ -43,6 +43,7 @@ class LLMResult:
     output_tokens: int
     cost_usd: float
     latency_ms: int
+    stop_reason: str = ""   # "max_tokens" means the reply was cut off
 
 
 def cost_of(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -51,7 +52,9 @@ def cost_of(model: str, input_tokens: int, output_tokens: int) -> float:
 
 
 def complete(prompt: str, system: str = "", model: str = DEFAULT_MODEL,
-             max_tokens: int = 800) -> LLMResult:
+             max_tokens: int = 4000) -> LLMResult:
+    """Newer Claude models think (reason internally) before answering, and those hidden thinking
+    tokens count toward max_tokens. Keep max_tokens generous or the visible answer gets cut off."""
     start = time.perf_counter()
     resp = client().messages.create(
         model=model,
@@ -69,4 +72,5 @@ def complete(prompt: str, system: str = "", model: str = DEFAULT_MODEL,
         output_tokens=u.output_tokens,
         cost_usd=cost_of(model, u.input_tokens, u.output_tokens),
         latency_ms=latency_ms,
+        stop_reason=resp.stop_reason or "",
     )

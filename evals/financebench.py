@@ -152,12 +152,17 @@ def evidence_hit(evidence: list[dict], sources: list[dict], threshold: float = 0
 def judge(question: str, gold: str, justification: str, predicted: str) -> tuple[dict, float]:
     prompt = (f"Question: {question}\n\nReference answer: {gold}\n\n"
               f"Reference reasoning: {justification or '(none)'}\n\nAnswer to grade: {predicted}")
-    res = complete(prompt, system=JUDGE_SYSTEM, model=JUDGE_MODEL, max_tokens=200)
+    res = complete(prompt, system=JUDGE_SYSTEM, model=JUDGE_MODEL, max_tokens=2000)
     m = re.search(r"\{.*\}", res.text, re.S)
     try:
         out = json.loads(m.group(0)) if m else {}
     except json.JSONDecodeError:
         out = {}
+    if out.get("verdict") not in {"correct", "incorrect", "refused"}:
+        # Fall back to the verdict field alone if the JSON was cut off.
+        v = re.search(r'"verdict"\s*:\s*"(correct|incorrect|refused)"', res.text)
+        if v:
+            out = {"verdict": v.group(1), "reason": "(judge output truncated) " + res.text[:200]}
     if out.get("verdict") not in {"correct", "incorrect", "refused"}:
         out = {"verdict": "incorrect", "reason": f"unparseable judge output: {res.text[:120]}"}
     return out, res.cost_usd
@@ -214,6 +219,7 @@ def main() -> int:
             totals["doc_hit"] += d_hit
             totals["evidence_hit"] += e_hit
             totals[verdict["verdict"]] += 1
+            totals["truncated"] += res.get("truncated", False)
             cost += res["cost_usd"]
             judge_cost += jc
             latencies.append(res["total_ms"])
@@ -227,6 +233,7 @@ def main() -> int:
                 "retrieved": [{k: s[k] for k in ("chunk_id", "ticker", "form", "period", "section", "score")}
                               for s in res["sources"]],
                 "input_tokens": res["input_tokens"], "output_tokens": res["output_tokens"],
+                "truncated": res.get("truncated", False),
                 "cost_usd": res["cost_usd"], "total_ms": res["total_ms"],
             }, default=str) + "\n")
             out.flush()
@@ -244,6 +251,8 @@ def main() -> int:
     print(f"correct          {pct(totals['correct'])}   incorrect {pct(totals['incorrect'])}   "
           f"refused {pct(totals['refused'])}")
     print(f"doc hit@{args.k}       {pct(totals['doc_hit'])}")
+    if totals["truncated"]:
+        print(f"WARNING          {totals['truncated']} answers hit max_tokens and were cut off")
     print(f"evidence hit@{args.k}  {pct(totals['evidence_hit'])}")
     print(f"latency p50/p95  {p50 / 1000:.1f}s / {p95 / 1000:.1f}s")
     print(f"cost             ${cost:.4f} answers (+${judge_cost:.4f} judging), ${cost / n:.5f} per question")
