@@ -51,12 +51,29 @@ def vector_search(conn, model, query: str, k: int, ticker: str | None = None,
 
 
 def keyword_search(conn, query: str, k: int, ticker: str | None = None,
-                   tickers: list[str] | None = None, accessions: list[str] | None = None):
+                   tickers: list[str] | None = None, accessions: list[str] | None = None,
+                   match: str = "any"):
+    """Postgres full-text search.
+
+    match="any" (default): a chunk matches if it contains ANY of the question's terms, and is
+        ranked by how many it contains and how close together they are (ts_rank_cd).
+    match="all": every term must appear (websearch_to_tsquery). Precise but brittle: the
+        Microsoft income statement never contains the word "fiscal", so "total revenue in
+        fiscal 2025" could not find it.
+
+    plainto_tsquery stems words and drops stop words ("what", "was", "the"), giving terms joined
+    by & (AND); swapping & for | turns it into an OR query.
+    """
     cond, fparams = _filters(ticker, tickers, accessions)
     extra = f"AND {cond}" if cond else ""
+    if match == "all":
+        tsq = "websearch_to_tsquery('english', %s)"
+    else:
+        # 'simple' re-parses the already-stemmed terms without stemming them again.
+        tsq = "to_tsquery('simple', NULLIF(replace(plainto_tsquery('english', %s)::text, '&', '|'), ''))"
     sql = f"""SELECT chunk_id, ticker, form, period, section, subsection, is_table, text,
                      ts_rank_cd(tsv, q) AS score
-              FROM chunks, websearch_to_tsquery('english', %s) q
+              FROM chunks, {tsq} q
               WHERE tsv @@ q {extra}
               ORDER BY score DESC LIMIT %s"""
     return conn.execute(sql, [query, *fparams, k]).fetchall()
@@ -83,6 +100,8 @@ def main() -> int:
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--ticker")
     ap.add_argument("--mode", choices=["vector", "keyword", "hybrid"], default="vector")
+    ap.add_argument("--match", choices=["any", "all"], default="any",
+                    help="keyword matching: any term (ranked) or all terms")
     args = ap.parse_args()
 
     conn = connect()
@@ -91,7 +110,7 @@ def main() -> int:
     if args.mode == "vector":
         results = vector_search(conn, model, args.query, args.k, args.ticker)
     elif args.mode == "keyword":
-        results = keyword_search(conn, args.query, args.k, args.ticker)
+        results = keyword_search(conn, args.query, args.k, args.ticker, match=args.match)
     else:
         results = hybrid_search(conn, model, args.query, args.k, args.ticker)
 

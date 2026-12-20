@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE.parent / "ingest"))
 
 from llm import DEFAULT_MODEL, complete  # noqa: E402
 from router import Route, Router  # noqa: E402
+from rerank import DEFAULT_RERANKER, rerank  # noqa: E402
 from load_db import connect, load_model  # noqa: E402
 from search import hybrid_search, keyword_search, vector_search  # noqa: E402
 
@@ -67,10 +68,19 @@ def build_prompt(question: str, sources: list[dict]) -> str:
 
 def answer(question: str, conn, embed_model, k: int = 8, mode: str = "vector",
            llm_model: str = DEFAULT_MODEL, ticker: str | None = None,
-           router: Router | None = None) -> dict:
+           router: Router | None = None, reranker: str | None = None, pool: int = 50) -> dict:
+    """reranker: None = use search ranking as is; a model name = retrieve `pool` candidates,
+    then keep the k the cross-encoder ranks highest."""
     t0 = time.perf_counter()
     route = router.route(question) if router else None
-    sources = retrieve(conn, embed_model, question, k, mode, ticker, route)
+    if reranker:
+        candidates = retrieve(conn, embed_model, question, pool, mode, ticker, route)
+        t1 = time.perf_counter()
+        sources = rerank(question, candidates, k, reranker)
+        rerank_ms = int((time.perf_counter() - t1) * 1000)
+    else:
+        sources = retrieve(conn, embed_model, question, k, mode, ticker, route)
+        rerank_ms = 0
     retrieval_ms = int((time.perf_counter() - t0) * 1000)
 
     result = complete(build_prompt(question, sources), system=SYSTEM, model=llm_model, max_tokens=4000)
@@ -86,6 +96,8 @@ def answer(question: str, conn, embed_model, k: int = 8, mode: str = "vector",
         "mode": mode,
         "k": k,
         "route": route.describe() if route else "off",
+        "reranker": reranker or "off",
+        "rerank_ms": rerank_ms,
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
         "truncated": result.stop_reason == "max_tokens",
@@ -104,13 +116,17 @@ def main() -> int:
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--ticker")
     ap.add_argument("--no-route", action="store_true", help="skip the company/period router")
+    ap.add_argument("--rerank", nargs="?", const=DEFAULT_RERANKER, default=None, metavar="MODEL",
+                    help=f"rerank a wider pool with a cross-encoder (default model {DEFAULT_RERANKER})")
+    ap.add_argument("--pool", type=int, default=50, help="candidates retrieved before reranking")
     args = ap.parse_args()
 
     conn = connect()
     embed_model = load_model()
     router = None if args.no_route else Router(conn)
-    out = answer(args.question, conn, embed_model, args.k, args.mode, args.model, args.ticker, router)
-    print(f"\nRoute: {out['route']}")
+    out = answer(args.question, conn, embed_model, args.k, args.mode, args.model, args.ticker, router,
+                 args.rerank, args.pool)
+    print(f"\nRoute: {out['route']}   Reranker: {out['reranker']}")
 
     print("\n" + out["answer"] + "\n")
     print("Sources:")
@@ -119,7 +135,7 @@ def main() -> int:
         where = s["section"] + (f" > {s['subsection']}" if s.get("subsection") else "")
         print(f" {mark}[{i}] {s['ticker']} {s['form']} {s['period']}  {where[:90]}")
     print(f"\n(* = cited)  {out['input_tokens']:,} in / {out['output_tokens']:,} out tokens, "
-          f"~${out['cost_usd']:.4f}, retrieval {out['retrieval_ms']} ms, LLM {out['llm_ms']} ms")
+          f"~${out['cost_usd']:.4f}, retrieval {out['retrieval_ms']} ms (rerank {out['rerank_ms']} ms), LLM {out['llm_ms']} ms")
     return 0
 
 

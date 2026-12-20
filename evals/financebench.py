@@ -42,6 +42,7 @@ from answer import answer  # noqa: E402
 from llm import DEFAULT_MODEL, complete  # noqa: E402
 from load_db import connect, load_model  # noqa: E402
 from router import Router  # noqa: E402
+from rerank import DEFAULT_RERANKER  # noqa: E402
 
 DATA_URL = "https://huggingface.co/datasets/PatronusAI/financebench/resolve/main/financebench_merged.jsonl"
 DATA_PATH = ROOT / "evals" / "data" / "financebench.jsonl"
@@ -177,6 +178,9 @@ def main() -> int:
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--route", action="store_true", help="filter search by company/period first")
+    ap.add_argument("--rerank", nargs="?", const=DEFAULT_RERANKER, default=None, metavar="MODEL",
+                    help=f"rerank a wider pool with a cross-encoder (default {DEFAULT_RERANKER})")
+    ap.add_argument("--pool", type=int, default=50, help="candidates retrieved before reranking")
     ap.add_argument("--limit", type=int, help="only run the first N in-corpus questions")
     ap.add_argument("--note", default="", help="short label for this run in summary.md")
     args = ap.parse_args()
@@ -202,7 +206,7 @@ def main() -> int:
 
     embed_model = load_model()
     router = Router(conn) if args.route else None
-    tag = "_route" if args.route else ""
+    tag = ("_route" if args.route else "") + (f"_rerank{args.pool}" if args.rerank else "")
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}{tag}_k{args.k}_{args.model}"
     RESULTS.mkdir(parents=True, exist_ok=True)
     out_path = RESULTS / f"{run_id}.jsonl"
@@ -213,7 +217,8 @@ def main() -> int:
     with out_path.open("w", encoding="utf-8") as out:
         for i, (r, gold_acc) in enumerate(runnable, 1):
             q = r["question"]
-            res = answer(q, conn, embed_model, args.k, args.mode, args.model, router=router)
+            res = answer(q, conn, embed_model, args.k, args.mode, args.model, router=router,
+                         reranker=args.rerank, pool=args.pool)
             gold_nodash = gold_acc.replace("-", "")
             d_hit = any(s["chunk_id"].split("-")[0] == gold_nodash for s in res["sources"])
             e_hit = evidence_hit(r.get("evidence"), res["sources"])
@@ -269,7 +274,8 @@ def main() -> int:
             "| Date | Run | n | Correct | Refused | Doc hit@k | Evidence hit@k | p50 / p95 s | $/question | Note |\n"
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n", encoding="utf-8")
     with summary.open("a", encoding="utf-8") as f:
-        f.write(f"| {datetime.now():%Y-%m-%d} | {args.mode}{' + route' if args.route else ''}, k={args.k}, {args.model} | {n} | "
+        cfg = args.mode + (" + route" if args.route else "") + (f" + rerank({args.rerank.split('/')[-1]}, pool {args.pool})" if args.rerank else "")
+        f.write(f"| {datetime.now():%Y-%m-%d} | {cfg}, k={args.k}, {args.model} | {n} | "
                 f"{pct(totals['correct'])} | {pct(totals['refused'])} | {pct(totals['doc_hit'])} | "
                 f"{pct(totals['evidence_hit'])} | {p50 / 1000:.1f} / {p95 / 1000:.1f} | "
                 f"{cost / n:.5f} | {args.note} |\n")
