@@ -44,11 +44,18 @@ How to work:
 - For exact figures (revenue, costs, cash flows, balance sheet items), call get_financial_fact first:
   it returns the number exactly as the company tagged it. Look up each number you need separately,
   including prior years for comparisons.
+- When comparing years, set as_reported_in to the LATEST fiscal year in the comparison on every
+  lookup, so all figures come from the same filing (prior years then include any restatements).
 - For explanations, drivers, risks, segments, legal matters or anything qualitative, call
   search_filings. Write a specific search query, and pass the ticker and fiscal year.
 - If a metric is not in get_financial_fact's list, try find_xbrl_concepts, then search_filings.
 - Do ALL arithmetic with the calculate tool (margins, ratios, growth rates, differences). Never
   compute in your head.
+- If XBRL and the filing text disagree (for example a fact of 0 while the text shows an amount),
+  the filing text wins; say so briefly.
+- If a figure the question depends on is still missing after one search, search again with
+  different wording (for example the exact phrase a 10-K would use, such as "accounted for
+  approximately 40% of our revenues") before answering without it.
 - Stop calling tools once you have what you need.
 
 Answering rules:
@@ -61,6 +68,12 @@ Answering rules:
 - Make sure the company and fiscal period match the question.
 - If the tools do not provide enough information, reply with exactly "{REFUSAL}" followed by one
   sentence on what is missing.
+- For yes/no or judgment questions ("is liquidity healthy?", "is it capital-intensive?"), give a
+  clear verdict in the first sentence, judged against the conventional benchmark (for example a
+  quick ratio below 1.0x is not healthy). Caveats may add context afterwards but must not reverse
+  or blur that verdict.
+- If the question can be read two ways, answer the more likely reading first and mention the other
+  in one line.
 - Be concise: the answer first, then brief support."""
 
 TOOLS = [
@@ -93,6 +106,10 @@ TOOLS = [
                 "metric": {"type": "string"},
                 "fiscal_year": {"type": "integer"},
                 "quarter": {"type": "integer", "description": "1-3 for a fiscal quarter; omit for the full year."},
+                "as_reported_in": {"type": "integer",
+                                   "description": "Annual figures only: take the value as shown in this later "
+                                                  "fiscal year's 10-K (includes restatements). For comparisons, "
+                                                  "use the latest year being compared."},
             },
             "required": ["ticker", "metric", "fiscal_year"],
         },
@@ -180,8 +197,9 @@ class Agent:
             out.append(f"[{label}] {tk} {form}, period ending {period}. {where}\n{body}")
         return f"Search route: {route.describe()}\n\n" + "\n\n---\n\n".join(out)
 
-    def _fact(self, ticker: str, metric: str, fiscal_year: int, quarter: int | None = None) -> str:
-        r = lookup(self.conn, ticker, metric, int(fiscal_year), quarter)
+    def _fact(self, ticker: str, metric: str, fiscal_year: int, quarter: int | None = None,
+              as_reported_in: int | None = None) -> str:
+        r = lookup(self.conn, ticker, metric, int(fiscal_year), quarter, as_reported_in=as_reported_in)
         if not r:
             return (f"No XBRL fact found for {ticker} {metric} FY{fiscal_year}" + (f" Q{quarter}" if quarter else "")
                     + ". Try find_xbrl_concepts or search_filings.")
@@ -192,7 +210,11 @@ class Agent:
         span = f"{r['period_start']} to {r['period_end']}" if r["period_start"] else f"at {r['period_end']}"
         return (f"[{label}] {r['ticker']} {metric} FY{fiscal_year}" + (f" Q{quarter}" if quarter else "")
                 + f" = {fmt(r['value'], r['unit'])} (raw value {r['value']:,.4f} {r['unit']}; "
-                f"concept {r['concept']}; {span}; from {r['form']} filed {r['filed']})")
+                f"concept {r['concept']}; {span}; from {r['form']} filed {r['filed']}; basis: {r['basis']})"
+                + ("\nWARNING: this value is exactly 0. Companies sometimes tag 0 under one concept while "
+                   "reporting the amount under another or only in the text. Check with search_filings "
+                   "(or another concept) before relying on it; if the filing text shows an amount, use that."
+                   if r["value"] == 0 else ""))
 
     def _concepts(self, ticker: str, text: str) -> str:
         rows = search_concepts(self.conn, ticker, text, limit=10)

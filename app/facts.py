@@ -111,11 +111,27 @@ def _pick(rows, basis: str):
     return tenk_first[0]
 
 
+def _annual_filing(conn, ticker: str, fiscal_year: int) -> str | None:
+    """Accession of the 10-K that covers `fiscal_year` (filed within ~4 months of the year end)."""
+    fy_end = _fiscal_year_end(conn, ticker, fiscal_year)
+    if fy_end is None:
+        return None
+    r = conn.execute(
+        """SELECT accession FROM facts WHERE ticker = %s AND form LIKE '10-K%%'
+             AND filed BETWEEN %s AND %s ORDER BY filed LIMIT 1""",
+        [ticker, fy_end, fy_end + timedelta(days=130)],
+    ).fetchone()
+    return r[0] if r else None
+
+
 def lookup(conn, ticker: str, metric: str, fiscal_year: int, quarter: int | None = None,
-           basis: str = "original") -> dict | None:
+           basis: str = "original", as_reported_in: int | None = None) -> dict | None:
     """Return one figure, or None if the company never tagged it for that period.
 
     metric: a key of METRICS (e.g. "capex") or a raw us-gaap concept name.
+    as_reported_in: take the value as printed in the 10-K for this later fiscal year (its comparative
+        columns include any restatement). Use it for year-over-year comparisons so every figure comes
+        from the same filing. Falls back to `basis` if that filing doesn't report the value.
     """
     ticker = ticker.upper()
     kind, concepts = METRICS.get(metric, (None, [metric]))
@@ -127,6 +143,10 @@ def lookup(conn, ticker: str, metric: str, fiscal_year: int, quarter: int | None
         target_end = fy_end - timedelta(days=round(91.3 * (4 - quarter)))
     else:
         target_end = fy_end
+
+    report_acc = None
+    if as_reported_in and not quarter and int(as_reported_in) != int(fiscal_year):
+        report_acc = _annual_filing(conn, ticker, int(as_reported_in))
 
     for concept in concepts:
         k = kind
@@ -148,14 +168,15 @@ def lookup(conn, ticker: str, metric: str, fiscal_year: int, quarter: int | None
                 FROM facts WHERE ticker = %s AND concept = %s AND period_end BETWEEN %s AND %s AND {dur}""",
             params,
         ).fetchall()
-        best = _pick(rows, basis)
+        same_filing = [r for r in rows if report_acc and r[6] == report_acc]
+        best = same_filing[0] if same_filing else _pick(rows, basis)
         if best:
             value, unit, concept_, label, start, end, acc, form, filed = best
             return {
                 "ticker": ticker, "metric": metric, "fiscal_year": fiscal_year, "quarter": quarter,
                 "value": float(value), "unit": unit, "concept": concept_, "label": label,
                 "period_start": start, "period_end": end, "accession": acc, "form": form, "filed": filed,
-                "basis": basis,
+                "basis": f"as reported in FY{as_reported_in} 10-K" if same_filing else basis,
             }
     return None
 
@@ -188,6 +209,7 @@ def main() -> int:
     ap.add_argument("fiscal_year", nargs="?", type=int)
     ap.add_argument("--quarter", type=int, choices=[1, 2, 3])
     ap.add_argument("--basis", choices=["original", "latest"], default="original")
+    ap.add_argument("--as-reported-in", type=int, help="take the value from this later year's 10-K")
     ap.add_argument("--search", help="find concepts by words in their label")
     args = ap.parse_args()
 
@@ -198,7 +220,8 @@ def main() -> int:
         return 0
     if not (args.metric and args.fiscal_year):
         ap.error("give a metric and fiscal year, or --search")
-    r = lookup(conn, args.ticker, args.metric, args.fiscal_year, args.quarter, args.basis)
+    r = lookup(conn, args.ticker, args.metric, args.fiscal_year, args.quarter, args.basis,
+               args.as_reported_in)
     if not r:
         print(f"No {args.metric} found for {args.ticker.upper()} FY{args.fiscal_year}"
               + (f" Q{args.quarter}" if args.quarter else ""))

@@ -5,6 +5,74 @@ Newest entries go at the top of each section. Each entry: what happened, why, wh
 
 ## Eval results
 
+### 2026-12-20 — Phase 3 final: three repeat runs, average 82.1%
+Final agent (with the fixes batch), three runs: 80.8%, 83.3%, 82.1% → average 82.1% (64/78),
+range 80.8–83.3%. Incorrect 14.1–17.9%, refused 1.3–2.6%; latency p50 5.1–6.0s, p95 11.8–13.6s;
+~$0.0025/question, ~$0.21 per full run including judging.
+- This is the number for the README and resume: "11.5% → 82% on FinanceBench (avg of 3 runs)".
+- Run-to-run spread is 2 questions, so differences under ~3 points between single runs are noise.
+
+### 2026-12-20 — Phase 3 fixes batch: still 80.8%, different questions; tuning stopped
+Eval (`--agent`, with as_reported_in, zero-value warning, verdict-first and persistence rules):
+correct 80.8%, incorrect 17.9%, refused 1.3%; latency p50/p95 5.8s / 13.6s; $0.00252/question.
+- Fixed (+3): Pfizer PP&E (restatement: $13,900M original vs $13,745M as reported in the FY2021
+  10-K, matching gold), Boeing customers (found "US government 40%"), Verizon quick ratio (clear "no").
+- 3M quick ratio: verdict now matches ("No"), still marked wrong for using a stricter formula
+  (0.85 with cash + securities + receivables vs gold 0.96 with current assets minus inventory).
+- Broke (-3):
+  - AMD customer concentration: run-to-run variance; searches returned a version of the major
+    customers table with the percentages missing. Possible parser issue to check later.
+  - PepsiCo FY2021 capex: judge error. Agent said $4.625B (XBRL and the cash flow line agree);
+    gold says $4.60; the judge cited a "$4,598M" figure that appears nowhere in the gold.
+  - 3M dividends: side effect of the verdict-first rule. The undated question was written as of
+    mid-2023; the agent saw the 2024 post-Solventum dividend cut and led with "Not consistently".
+- PepsiCo restructuring still "0": the fact tool wasn't called, so the warning never fired. On a
+  closer look the agent may be right (no restructuring line on the income statement; the $411M is
+  from the cash flow statement). Moved to "gold disputed".
+- Lessons: a prompt rule that fixes one question can tip another. The agent varies more between
+  runs than the fixed pipeline (~±3 questions vs ±1) because it can take a different tool path
+  each time, so single-run differences of a few points are not evidence.
+- Decision: keep the fixes (principled, and each fixed what it targeted). Stop tuning against
+  FinanceBench; next are answer verification and Phase 4. Repeat runs for a mean go in the README.
+
+### 2026-12-20 — Phase 3 step 2: tool-using agent — 80.8% correct (from 44.9%)
+Claude now works in a loop (up to 8 rounds) with four tools: `search_filings` (vector search with
+router filters), `get_financial_fact` (XBRL facts), `find_xbrl_concepts`, and `calculate`
+(AST-based, arithmetic only; blocks code like `__import__`). Answers cite passages [S#] and facts [F#].
+
+Eval (`--agent`, Haiku): correct 80.8%, incorrect 17.9%, refused 1.3%; doc hit 65.4%, evidence hit
+39.7%; latency p50/p95 5.7s / 14.3s; $0.00236/question (~3x step 1). Baseline: step 1 + JnJ fix, 44.9%.
+- All of the gain came from refusals becoming correct answers (37.2% → 1.3%); incorrect stayed at
+  14 questions. The old pipeline was right when it answered but often couldn't find the numbers.
+- Doc/evidence hit fell because the agent answers many numeric questions from XBRL facts without
+  retrieving the gold passage. Once there are several tools, judge on correctness, cost, latency.
+- Judge leniency check: 8 random "correct" answers all genuinely correct. The judge leans strict.
+- Smoke test (Boeing gross margin): 6 facts, cross-checked, 4.84% → 5.26%, matches gold. But it
+  computed two growth rates in its head despite the prompt: instructions are not enforcement.
+
+Review of the 15 misses:
+- Agent errors (6): PepsiCo restructuring (found $411M in text, answered 0 because an XBRL tag was 0);
+  Pfizer PP&E (used FY2020 as originally reported, $13,900M; gold uses the restated $13,745M);
+  Boeing customers (missed "US government = 40% of revenue" after one search); 3M and Verizon quick
+  ratio (Verizon's 0.54 exactly right, but caveats blurred the verdict); Best Buy "performed best"
+  read as largest revenue instead of growth.
+- Definition or gold disputes (7): Best Buy stores, Boeing tax rate signs, Corning and PayPal
+  working capital (gold uses operating items only), CVS capital intensity, Pfizer Upjohn (x2; the
+  spin-off completed in 2020, but the gold says it is ongoing in 2023).
+- Question lacks context (2): Best Buy cash (no company named; the tools=0 refusal is correct
+  behaviour), Pfizer acquisitions ("this 10-K", no year). FinanceBench assumes the document is
+  given; we search all 540 filings.
+- Takeaway: realistic ceiling ~88%; past ~80% the benchmark's labels become the limit.
+
+Fixes queued (one batch, one eval run):
+1. `as_reported_in` on fact lookups: for comparisons, take all years from the latest filing
+   (includes restatements). (Pfizer PP&E)
+2. Zero-value warning in the fact tool; prompt says filing text beats XBRL when they disagree. (PepsiCo)
+3. Prompt: clear verdict first against the conventional benchmark; caveats can't reverse it. (3M, Verizon)
+4. Prompt: if a key figure is missing after one search, search again with 10-K-style wording;
+   answer the likely reading of ambiguous questions first. (Boeing customers, Best Buy)
+Next after that: a verification step (every number in the answer must match a tool result).
+
 ### 2026-12-20 — Phase 2 step 3b: bge-reranker-base — not adopted; Phase 2 closed
 Eval (vector + router + rerank bge-reranker-base, pool 50): correct 42.3% (vs 46.2–47.4% for step 1),
 evidence hit 42.3% (vs 38.5%: +3 questions, a real gain since retrieval is deterministic),

@@ -12,3 +12,6 @@
 | 2026-12-20 | vector + route + rerank(bge-reranker-base, pool 50), k=8, claude-haiku-5-5 | 78 | 42.3% | 43.6% | 93.6% | 42.3% | 15.9 / 42.2 | 0.00083 | step 3b: rerank top 50 (bge-reranker-base) |
 | 2026-12-20 | vector + route, k=8, claude-haiku-5-5 | 78 | 44.9% | 37.2% | 89.7% | 38.5% | 2.7 / 6.8 | 0.00080 | step 1 + JnJ fiscal-year fix |
 | 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 80.8% | 1.3% | 65.4% | 39.7% | 5.7 / 14.3 | 0.00236 | phase 3: agent (search + facts + calc) |
+| 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 80.8% | 1.3% | 60.3% | 43.6% | 5.8 / 13.6 | 0.00252 | phase 3: agent + restatement, zero-check, verdict, persistence fixes |
+| 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 83.3% | 2.6% | 62.8% | 38.5% | 5.1 / 12.0 | 0.00253 | phase 3 final: repeat 2 |
+| 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 82.1% | 1.3% | 59.0% | 38.5% | 6.0 / 11.8 | 0.00255 | phase 3 final: repeat 3 |
