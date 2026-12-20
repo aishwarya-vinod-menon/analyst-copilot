@@ -10,3 +10,5 @@
 | 2026-12-19 | vector + route, k=8, claude-haiku-5-5 | 78 | 47.4% | 38.5% | 89.7% | 38.5% | 2.6 / 5.9 | 0.00079 | step 1 repeat (noise check) |
 | 2026-12-19 | vector + route + rerank(ms-marco-MiniLM-L-6-v2, pool 50), k=8, claude-haiku-5-5 | 78 | 41.0% | 44.9% | 93.6% | 38.5% | 4.3 / 8.5 | 0.00082 | step 3: rerank top 50 (MiniLM) |
 | 2026-12-20 | vector + route + rerank(bge-reranker-base, pool 50), k=8, claude-haiku-5-5 | 78 | 42.3% | 43.6% | 93.6% | 42.3% | 15.9 / 42.2 | 0.00083 | step 3b: rerank top 50 (bge-reranker-base) |
+| 2026-12-20 | vector + route, k=8, claude-haiku-5-5 | 78 | 44.9% | 37.2% | 89.7% | 38.5% | 2.7 / 6.8 | 0.00080 | step 1 + JnJ fiscal-year fix |
+| 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 80.8% | 1.3% | 65.4% | 39.7% | 5.7 / 14.3 | 0.00236 | phase 3: agent (search + facts + calc) |

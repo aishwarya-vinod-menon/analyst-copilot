@@ -74,3 +74,27 @@ def complete(prompt: str, system: str = "", model: str = DEFAULT_MODEL,
         latency_ms=latency_ms,
         stop_reason=resp.stop_reason or "",
     )
+
+
+@dataclass
+class ChatResult:
+    response: object          # the raw API response (content blocks, stop_reason)
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    latency_ms: int
+
+
+def chat(messages: list, system: str = "", tools: list | None = None, model: str = DEFAULT_MODEL,
+         max_tokens: int = 4000) -> ChatResult:
+    """One turn of a multi-turn conversation, optionally with tools (used by the agent)."""
+    start = time.perf_counter()
+    kwargs = {"model": model, "max_tokens": max_tokens, "messages": messages}
+    if system:
+        kwargs["system"] = system
+    if tools:
+        kwargs["tools"] = tools
+    resp = client().messages.create(**kwargs)
+    u = resp.usage
+    return ChatResult(resp, u.input_tokens, u.output_tokens, cost_of(model, u.input_tokens, u.output_tokens),
+                      int((time.perf_counter() - start) * 1000))

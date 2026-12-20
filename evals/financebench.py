@@ -41,8 +41,9 @@ sys.path.insert(0, str(ROOT / "ingest"))
 from answer import answer  # noqa: E402
 from llm import DEFAULT_MODEL, complete  # noqa: E402
 from load_db import connect, load_model  # noqa: E402
-from router import Router  # noqa: E402
+from router import Router, annotate_fiscal  # noqa: E402
 from rerank import DEFAULT_RERANKER  # noqa: E402
+from agent import Agent  # noqa: E402
 
 DATA_URL = "https://huggingface.co/datasets/PatronusAI/financebench/resolve/main/financebench_merged.jsonl"
 DATA_PATH = ROOT / "evals" / "data" / "financebench.jsonl"
@@ -95,24 +96,13 @@ def ticker_for(row: dict) -> str | None:
 
 
 def load_documents(conn) -> dict[str, list[dict]]:
-    """Our filings per ticker, each with its fiscal year and (for 10-Qs) fiscal quarter."""
+    """Our filings per ticker, each with its fiscal year and (for 10-Qs) fiscal quarter.
+    Uses the router's fiscal-calendar logic so the eval and the system can never disagree on it."""
     rows = conn.execute("SELECT accession, ticker, form, period FROM documents ORDER BY ticker, period").fetchall()
     by_ticker: dict[str, list[dict]] = {}
     for acc, ticker, form, period in rows:
         by_ticker.setdefault(ticker, []).append({"accession": acc, "form": form, "period": period})
-    for docs in by_ticker.values():
-        tenks = [d for d in docs if d["form"] == "10-K"]
-        for d in docs:
-            if d["form"] == "10-K":
-                d["fy"], d["fq"] = d["period"].year, None
-                continue
-            nxt = next((k for k in tenks if k["period"] > d["period"]), None)
-            prev = [k for k in tenks if k["period"] < d["period"]]
-            d["fy"] = nxt["period"].year if nxt else (prev[-1]["period"].year + 1 if prev else d["period"].year)
-            since = prev[-1]["period"] if prev else None
-            d["fq"] = sum(1 for q in docs if q["form"] == "10-Q" and q["period"] <= d["period"]
-                          and (since is None or q["period"] > since))
-    return by_ticker
+    return {t: annotate_fiscal(d) for t, d in by_ticker.items()}
 
 
 def gold_document(row: dict, docs_by_ticker: dict) -> tuple[str | None, str]:
@@ -177,6 +167,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=["vector", "keyword", "hybrid"], default="vector")
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--agent", action="store_true", help="use the tool-using agent (search + facts + calculator)")
     ap.add_argument("--route", action="store_true", help="filter search by company/period first")
     ap.add_argument("--rerank", nargs="?", const=DEFAULT_RERANKER, default=None, metavar="MODEL",
                     help=f"rerank a wider pool with a cross-encoder (default {DEFAULT_RERANKER})")
@@ -206,7 +197,8 @@ def main() -> int:
 
     embed_model = load_model()
     router = Router(conn) if args.route else None
-    tag = ("_route" if args.route else "") + (f"_rerank{args.pool}" if args.rerank else "")
+    agent = Agent(conn, embed_model, args.model, args.k) if args.agent else None
+    tag = ("_agent" if args.agent else "") + ("_route" if args.route else "") + (f"_rerank{args.pool}" if args.rerank else "")
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}{tag}_k{args.k}_{args.model}"
     RESULTS.mkdir(parents=True, exist_ok=True)
     out_path = RESULTS / f"{run_id}.jsonl"
@@ -217,8 +209,11 @@ def main() -> int:
     with out_path.open("w", encoding="utf-8") as out:
         for i, (r, gold_acc) in enumerate(runnable, 1):
             q = r["question"]
-            res = answer(q, conn, embed_model, args.k, args.mode, args.model, router=router,
-                         reranker=args.rerank, pool=args.pool)
+            if agent:
+                res = agent.run(q)
+            else:
+                res = answer(q, conn, embed_model, args.k, args.mode, args.model, router=router,
+                             reranker=args.rerank, pool=args.pool)
             gold_nodash = gold_acc.replace("-", "")
             d_hit = any(s["chunk_id"].split("-")[0] == gold_nodash for s in res["sources"])
             e_hit = evidence_hit(r.get("evidence"), res["sources"])
@@ -243,12 +238,15 @@ def main() -> int:
                               for s in res["sources"]],
                 "input_tokens": res["input_tokens"], "output_tokens": res["output_tokens"],
                 "truncated": res.get("truncated", False), "route": res.get("route"),
+                "n_tool_calls": res.get("n_tool_calls"), "tool_calls": res.get("tool_calls"),
+                "facts": res.get("facts"),
                 "cost_usd": res["cost_usd"], "total_ms": res["total_ms"],
             }, default=str) + "\n")
             out.flush()
 
             mark = {"correct": "OK ", "incorrect": "NO ", "refused": "-- "}[verdict["verdict"]]
-            print(f"[{i:3d}/{len(runnable)}] {mark} doc={'Y' if d_hit else 'n'} ev={'Y' if e_hit else 'n'}  "
+            tools = f" tools={res['n_tool_calls']}" if agent else ""
+            print(f"[{i:3d}/{len(runnable)}] {mark} doc={'Y' if d_hit else 'n'} ev={'Y' if e_hit else 'n'}{tools}  "
                   f"{r.get('doc_name', '')[:28]:28s} {q[:70]}")
 
     n = totals["n"]
@@ -274,7 +272,7 @@ def main() -> int:
             "| Date | Run | n | Correct | Refused | Doc hit@k | Evidence hit@k | p50 / p95 s | $/question | Note |\n"
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n", encoding="utf-8")
     with summary.open("a", encoding="utf-8") as f:
-        cfg = args.mode + (" + route" if args.route else "") + (f" + rerank({args.rerank.split('/')[-1]}, pool {args.pool})" if args.rerank else "")
+        cfg = ("agent (search + facts + calc)" if args.agent else args.mode) + (" + route" if args.route else "") + (f" + rerank({args.rerank.split('/')[-1]}, pool {args.pool})" if args.rerank else "")
         f.write(f"| {datetime.now():%Y-%m-%d} | {cfg}, k={args.k}, {args.model} | {n} | "
                 f"{pct(totals['correct'])} | {pct(totals['refused'])} | {pct(totals['doc_hit'])} | "
                 f"{pct(totals['evidence_hit'])} | {p50 / 1000:.1f} / {p95 / 1000:.1f} | "

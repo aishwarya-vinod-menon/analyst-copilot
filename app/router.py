@@ -25,6 +25,8 @@ import sys
 from dataclasses import dataclass, field
 from datetime import date
 
+from facts import fiscal_year_of
+
 # ---------------------------------------------------------------------------------- companies
 
 ALIASES: dict[str, list[str]] = {
@@ -134,19 +136,21 @@ def find_periods(question: str) -> list[tuple[int, int | None]]:
 def annotate_fiscal(docs: list[dict]) -> list[dict]:
     """Give each filing a fiscal year ("fy") and, for 10-Qs, a fiscal quarter ("fq").
 
-    A 10-K's fiscal year is the calendar year its period ends in (Microsoft FY2025 ends 2025-06-30).
-    A 10-Q belongs to the fiscal year of the next 10-K, and its quarter is its position since the
-    previous 10-K. This handles companies whose year does not end in December.
+    A 10-K's fiscal year is the calendar year its period ends in (Microsoft FY2025 ends 2025-06-30),
+    except 52/53-week years ending in the first days of January, which belong to the previous year
+    (Johnson & Johnson FY2022 ends 2023-01-01). A 10-Q belongs to the fiscal year of the next 10-K,
+    and its quarter is its position since the previous 10-K.
     """
     docs = sorted(docs, key=lambda d: d["period"])
     tenks = [d for d in docs if d["form"] == "10-K"]
     for d in docs:
         if d["form"] == "10-K":
-            d["fy"], d["fq"] = d["period"].year, None
+            d["fy"], d["fq"] = fiscal_year_of(d["period"]), None
             continue
         nxt = next((k for k in tenks if k["period"] > d["period"]), None)
         prev = [k for k in tenks if k["period"] < d["period"]]
-        d["fy"] = nxt["period"].year if nxt else (prev[-1]["period"].year + 1 if prev else d["period"].year)
+        d["fy"] = (fiscal_year_of(nxt["period"]) if nxt
+                   else (fiscal_year_of(prev[-1]["period"]) + 1 if prev else d["period"].year))
         since = prev[-1]["period"] if prev else None
         d["fq"] = sum(1 for x in docs if x["form"] == "10-Q" and x["period"] <= d["period"]
                       and (since is None or x["period"] > since))
