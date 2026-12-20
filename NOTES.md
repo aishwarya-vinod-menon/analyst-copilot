@@ -206,8 +206,7 @@ chunks). Fix: only upper-case titles start a section; subheadings are tracked se
 Filings put `$`, the number and `)` in separate table cells, giving `( 4,901)`. Fix: merge them
 back (`$281,724`, `(4,901)`) and drop empty spacer cells.
 
-### 2026-12-08 — `.env` not found
-Notepad saved the settings file as `.env.txt` (Windows hides extensions). Fix: `Rename-Item`.
+
 
 ## Decisions
 
