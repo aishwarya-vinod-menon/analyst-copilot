@@ -1,0 +1,15 @@
+# Never send secrets, local environments or large data into the image build.
+.env
+.env.*
+!.env.example
+.venv/
+data/
+.git/
+**/__pycache__/
+*.pyc
+evals/
+docs/
+ui/
+.github/
+*.md
+!README.md

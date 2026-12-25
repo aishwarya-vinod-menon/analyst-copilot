@@ -1,0 +1,35 @@
+# One command runs the whole system:   docker compose up --build
+# Stop it with Ctrl+C, or `docker compose down` (data is kept in the pgdata volume).
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev}
+    ports:
+      - "5432:5432"          # still reachable from your machine, so ingest and eval scripts keep working
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:             # "running" isn't "ready": wait until Postgres accepts connections
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build: .
+    env_file:
+      - path: .env           # ANTHROPIC_API_KEY, optional API_TOKEN; read at run time, never baked into the image
+        required: false
+    environment:
+      # Inside the compose network the database's address is its service name, "db", not localhost.
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-dev}@db:5432/postgres
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+    name: pgdata             # the same volume the original `docker run` created: your loaded data is reused
