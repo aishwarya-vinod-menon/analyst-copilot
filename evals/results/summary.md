@@ -15,3 +15,5 @@
 | 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 80.8% | 1.3% | 60.3% | 43.6% | 5.8 / 13.6 | 0.00252 | phase 3: agent + restatement, zero-check, verdict, persistence fixes |
 | 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 83.3% | 2.6% | 62.8% | 38.5% | 5.1 / 12.0 | 0.00253 | phase 3 final: repeat 2 |
 | 2026-12-20 | agent (search + facts + calc), k=8, claude-haiku-5-5 | 78 | 82.1% | 1.3% | 59.0% | 38.5% | 6.0 / 11.8 | 0.00255 | phase 3 final: repeat 3 |
+| 2026-12-20 | agent (search + facts + calc + verify), k=8, claude-haiku-5-5 | 78 | 84.6% | 1.3% | 62.8% | 42.3% | 5.4 / 15.8 | 0.00305 | phase 3: + verification (verified 67%, derived 19%, unverified 9%, no numbers 5%) |
+| 2026-12-25 | agent (search + facts + calc + verify), k=8, claude-haiku-5-5 | 78 | 79.5% | 2.6% | 61.5% | 41.0% | 5.5 / 13.7 | 0.00271 | phase 3: + verification (checker fixes) (verified 74%, derived 24%, unverified 0%, no numbers 3%) |

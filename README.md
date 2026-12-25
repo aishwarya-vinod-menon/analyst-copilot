@@ -33,6 +33,13 @@ skipped). An LLM judge compares each answer with the reference answer. Model: Cl
 
 Rows in plain text were tried and rejected: hybrid search was within run-to-run noise, and both
 rerankers made answers worse (they favour prose over the financial tables most questions need).
+**Every number is checked.** After each answer, a verifier extracts every figure and traces it to
+a tool output (an XBRL fact, a calculator result or a filing passage), allowing for rounding and
+units. Unsupported numbers go back to the agent to fix or remove. In the latest run, 74% of answers
+matched sources exactly, 24% also contained correct arithmetic done without the calculator, and 0%
+had an unsupported number. It costs about 8% more per question and doesn't change accuracy (two
+runs with it average 82.1%).
+
 The agent figure is the average of three runs (80.8%, 83.3%, 82.1%): the agent can take a different tool path each run, so single runs vary by about ±2 questions.
 
 What the numbers taught me:
@@ -44,6 +51,8 @@ What the numbers taught me:
 - **Structured data beats text search for numbers.** The agent's gain came almost entirely from
   questions the old pipeline refused: it now looks figures up in XBRL and calculates instead of
   hoping the right table is in the top 8 passages.
+- **The remaining errors aren't invented numbers.** Most wrong answers had every figure verified;
+  they differ from the reference on definitions or interpretation.
 - **Past ~80%, the benchmark's labels are the limit.** Of the remaining misses, roughly half are
   disputed reference answers or definitions (e.g. a "working capital" that counts only operating
   items), and two questions don't name the company or year.
@@ -88,6 +97,8 @@ filings (10-K and 10-Q since December 2021); 132,286 chunks; 514,952 XBRL facts.
   year-to-date values, and figures get restated. Lookups handle all three; comparisons take every
   year from the same filing so restatements line up (Pfizer FY2020 PP&E: $13,900M originally,
   $13,745M restated).
+- **Verification in code, not in the prompt:** the prompt says "numbers only from tools", but the
+  model still did arithmetic in its head, so a checker enforces it after generation.
 - **Calculator tool:** all arithmetic goes through an AST-based evaluator that accepts numbers and
   operators only, so the model never does math in its head and can't run code.
 
@@ -128,5 +139,5 @@ uv run python evals/financebench.py --agent
 - [x] Phase 1: ingestion pipeline and baseline RAG with evals
 - [x] Phase 2: retrieval improvements (router adopted; hybrid search and rerankers measured and rejected)
 - [x] Phase 3: tool-using agent with XBRL facts and calculator
-- [ ] Answer verification (every number checked against tool results)
+- [x] Answer verification (every number traced to a tool output)
 - [ ] Phase 4: API, Docker image, CI eval gate, deployment

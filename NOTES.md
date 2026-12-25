@@ -5,6 +5,25 @@ Newest entries go at the top of each section. Each entry: what happened, why, wh
 
 ## Eval results
 
+### 2026-12-25 — Answer verification: no unsupported numbers left, accuracy unchanged
+New `app/verify.py` runs after every agent answer: it extracts each number (skipping citations,
+years, dates, fiscal periods, small counts) and matches it against tool outputs, allowing rounding
+and unit changes ($66.6 billion = 66,608 million). A number that is a correct one-step calculation
+from facts or calculator results is accepted as "derived". Anything else is "unsupported": the agent
+is told which numbers and gets up to 4 rounds to back them with tools or remove them.
+- First run (2026-12-20): correct 84.6%; verified 67%, derived 19%, unverified 9%; 15 fix rounds;
+  $0.00305/question. Two checker bugs: "November 2021" parsed as a date "November 20" plus a number
+  "21" (most false alarms); fix-round answers sometimes described the check ("I found no '25'...").
+- After fixes (2026-12-25): correct 79.5%; verified 74%, derived 24%, **unverified 0%**; 7 fix
+  rounds (6 of them judged correct); $0.00271/question (+8% vs no verification); p50 5.5s.
+- Accuracy: the two verification runs average 82.1% (84.6%, 79.5%), the same as the three runs
+  without it. The 4 questions lost in the second run, all right in every earlier run, had no fix
+  round: ordinary run-to-run variance (e.g. Boeing gross margin computed right, but the agent
+  judged one year of improvement "not a profile").
+- Finding: verification status barely predicts correctness (first run: 9 of 12 wrong answers had
+  every number verified). Remaining errors are interpretation and definitions, not invented numbers.
+- Limit: it checks numbers, not reasoning; a wrong claim with no number in it passes.
+
 ### 2026-12-20 — Phase 3 final: three repeat runs, average 82.1%
 Final agent (with the fixes batch), three runs: 80.8%, 83.3%, 82.1% → average 82.1% (64/78),
 range 80.8–83.3%. Incorrect 14.1–17.9%, refused 1.3–2.6%; latency p50 5.1–6.0s, p95 11.8–13.6s;
@@ -206,8 +225,7 @@ chunks). Fix: only upper-case titles start a section; subheadings are tracked se
 Filings put `$`, the number and `)` in separate table cells, giving `( 4,901)`. Fix: merge them
 back (`$281,724`, `(4,901)`) and drop empty spacer cells.
 
-### 2026-12-08 — `.env` not found
-Notepad saved the settings file as `.env.txt` (Windows hides extensions). Fix: `Rename-Item`.
+
 
 ## Decisions
 

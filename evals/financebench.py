@@ -174,6 +174,7 @@ def main() -> int:
     ap.add_argument("--pool", type=int, default=50, help="candidates retrieved before reranking")
     ap.add_argument("--limit", type=int, help="only run the first N in-corpus questions")
     ap.add_argument("--note", default="", help="short label for this run in summary.md")
+    ap.add_argument("--no-verify", action="store_true", help="agent: skip the answer verification check")
     args = ap.parse_args()
 
     rows = load_financebench()
@@ -197,7 +198,7 @@ def main() -> int:
 
     embed_model = load_model()
     router = Router(conn) if args.route else None
-    agent = Agent(conn, embed_model, args.model, args.k) if args.agent else None
+    agent = Agent(conn, embed_model, args.model, args.k, verify=not args.no_verify) if args.agent else None
     tag = ("_agent" if args.agent else "") + ("_route" if args.route else "") + (f"_rerank{args.pool}" if args.rerank else "")
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}{tag}_k{args.k}_{args.model}"
     RESULTS.mkdir(parents=True, exist_ok=True)
@@ -224,6 +225,12 @@ def main() -> int:
             totals["evidence_hit"] += e_hit
             totals[verdict["verdict"]] += 1
             totals["truncated"] += res.get("truncated", False)
+            ver = res.get("verification")
+            if ver:
+                totals["v_checked"] += 1
+                totals[f"v_{ver['status']}"] += 1
+                totals[f"v_{ver['status']}_{verdict['verdict']}"] += 1
+                totals["v_retried"] += ver["first_status"] == "unverified"
             cost += res["cost_usd"]
             judge_cost += jc
             latencies.append(res["total_ms"])
@@ -239,13 +246,15 @@ def main() -> int:
                 "input_tokens": res["input_tokens"], "output_tokens": res["output_tokens"],
                 "truncated": res.get("truncated", False), "route": res.get("route"),
                 "n_tool_calls": res.get("n_tool_calls"), "tool_calls": res.get("tool_calls"),
-                "facts": res.get("facts"),
+                "facts": res.get("facts"), "verification": res.get("verification"),
                 "cost_usd": res["cost_usd"], "total_ms": res["total_ms"],
             }, default=str) + "\n")
             out.flush()
 
             mark = {"correct": "OK ", "incorrect": "NO ", "refused": "-- "}[verdict["verdict"]]
             tools = f" tools={res['n_tool_calls']}" if agent else ""
+            if ver:
+                tools += " " + {"verified": "V+", "derived": "V~", "unverified": "V!", "no_numbers": "V-"}[ver["status"]]
             print(f"[{i:3d}/{len(runnable)}] {mark} doc={'Y' if d_hit else 'n'} ev={'Y' if e_hit else 'n'}{tools}  "
                   f"{r.get('doc_name', '')[:28]:28s} {q[:70]}")
 
@@ -261,6 +270,16 @@ def main() -> int:
     if totals["truncated"]:
         print(f"WARNING          {totals['truncated']} answers hit max_tokens and were cut off")
     print(f"evidence hit@{args.k}  {pct(totals['evidence_hit'])}")
+    vline = ""
+    if totals["v_checked"]:
+        vc = totals["v_checked"]
+        vp = lambda k: f"{100 * totals[k] / vc:.0f}%"  # noqa: E731
+        vline = (f"verified {vp('v_verified')}, derived {vp('v_derived')}, unverified {vp('v_unverified')}, "
+                 f"no numbers {vp('v_no_numbers')}")
+        print(f"verification     {vline}  (of {vc} answered; {totals['v_retried']} got a fix round)")
+        for st in ("verified", "derived", "unverified"):
+            if totals[f"v_{st}"]:
+                print(f"   {st:11s} {totals[f'v_{st}']:3d} answers, {totals[f'v_{st}_correct']} judged correct")
     print(f"latency p50/p95  {p50 / 1000:.1f}s / {p95 / 1000:.1f}s")
     print(f"cost             ${cost:.4f} answers (+${judge_cost:.4f} judging), ${cost / n:.5f} per question")
     print(f"details          {out_path.relative_to(ROOT)}")
@@ -272,11 +291,11 @@ def main() -> int:
             "| Date | Run | n | Correct | Refused | Doc hit@k | Evidence hit@k | p50 / p95 s | $/question | Note |\n"
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n", encoding="utf-8")
     with summary.open("a", encoding="utf-8") as f:
-        cfg = ("agent (search + facts + calc)" if args.agent else args.mode) + (" + route" if args.route else "") + (f" + rerank({args.rerank.split('/')[-1]}, pool {args.pool})" if args.rerank else "")
+        cfg = ("agent (search + facts + calc" + (")" if args.no_verify else " + verify)") if args.agent else args.mode) + (" + route" if args.route else "") + (f" + rerank({args.rerank.split('/')[-1]}, pool {args.pool})" if args.rerank else "")
         f.write(f"| {datetime.now():%Y-%m-%d} | {cfg}, k={args.k}, {args.model} | {n} | "
                 f"{pct(totals['correct'])} | {pct(totals['refused'])} | {pct(totals['doc_hit'])} | "
                 f"{pct(totals['evidence_hit'])} | {p50 / 1000:.1f} / {p95 / 1000:.1f} | "
-                f"{cost / n:.5f} | {args.note} |\n")
+                f"{cost / n:.5f} | {args.note}{' (' + vline + ')' if vline else ''} |\n")
     print(f"summary row      evals/results/summary.md")
     return 0
 

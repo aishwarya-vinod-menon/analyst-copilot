@@ -33,9 +33,11 @@ from facts import METRICS, fmt, lookup, search_concepts  # noqa: E402
 from llm import DEFAULT_MODEL, chat  # noqa: E402
 from router import Route, Router  # noqa: E402
 from search import vector_search  # noqa: E402
+from verify import feedback, verify  # noqa: E402
 
 REFUSAL = "INSUFFICIENT EVIDENCE"
 MAX_STEPS = 8
+FIX_STEPS = 4      # extra rounds the agent gets to fix numbers the verification check couldn't trace
 
 SYSTEM = f"""You are a careful financial analyst answering questions about US public companies from
 their SEC filings, using tools.
@@ -163,8 +165,9 @@ def safe_eval(expression: str) -> float:
 # ------------------------------------------------------------------------------- agent
 
 class Agent:
-    def __init__(self, conn, embed_model, model: str = DEFAULT_MODEL, k: int = 8):
+    def __init__(self, conn, embed_model, model: str = DEFAULT_MODEL, k: int = 8, verify: bool = True):
         self.conn, self.embed_model, self.model, self.k = conn, embed_model, model, k
+        self.verify = verify
         self.router = Router(conn)
 
     # Each run keeps its own registry of sources so citations can be resolved and evaluated.
@@ -172,6 +175,9 @@ class Agent:
         self.passages: list[dict] = []
         self.facts: list[dict] = []
         self.calls: list[dict] = []
+        self.tool_texts: list[str] = []     # full tool outputs, for answer verification
+        self.key_values: list[float] = []   # exact figures (XBRL facts, calculator results)
+        self.usage = {"in": 0, "out": 0, "cost": 0.0, "llm_ms": 0, "tool_ms": 0}
 
     def _search(self, query: str, ticker: str | None = None, fiscal_year: int | None = None,
                 quarter: int | None = None) -> str:
@@ -207,6 +213,7 @@ class Agent:
         record = {k: (v if isinstance(v, (int, float)) or v is None else str(v)) for k, v in r.items()}
         record["concept_label"] = record.pop("label")   # keep our citation label distinct
         self.facts.append({**record, "label": label})
+        self.key_values.append(float(r["value"]))
         span = f"{r['period_start']} to {r['period_end']}" if r["period_start"] else f"at {r['period_end']}"
         return (f"[{label}] {r['ticker']} {metric} FY{fiscal_year}" + (f" Q{quarter}" if quarter else "")
                 + f" = {fmt(r['value'], r['unit'])} (raw value {r['value']:,.4f} {r['unit']}; "
@@ -231,46 +238,69 @@ class Agent:
             if name == "find_xbrl_concepts":
                 return self._concepts(**args)
             if name == "calculate":
-                return f"{args['expression']} = {safe_eval(args['expression']):,.6g}"
+                value = safe_eval(args["expression"])
+                self.key_values.append(float(value))
+                return f"{args['expression']} = {value:,.6g}"
             return f"Unknown tool {name}"
         except Exception as e:  # tool errors go back to the model, which can correct itself
             return f"Tool error: {e}"
 
-    def run(self, question: str, verbose: bool = False) -> dict:
-        self._reset()
-        messages = [{"role": "user", "content": question}]
-        tokens_in = tokens_out = 0
-        cost = 0.0
-        llm_ms = tool_ms = 0
-        final_text = ""
-        stopped = "max_steps"
-        for step in range(MAX_STEPS):
+    def _loop(self, messages: list, max_steps: int, verbose: bool) -> tuple[str, str]:
+        """Call Claude, run the tools it asks for, repeat. Returns (final text, stop reason)."""
+        u = self.usage
+        for _ in range(max_steps):
             res = chat(messages, system=SYSTEM, tools=TOOLS, model=self.model)
-            tokens_in += res.input_tokens
-            tokens_out += res.output_tokens
-            cost += res.cost_usd
-            llm_ms += res.latency_ms
+            u["in"] += res.input_tokens
+            u["out"] += res.output_tokens
+            u["cost"] += res.cost_usd
+            u["llm_ms"] += res.latency_ms
             resp = res.response
             # Keep the assistant turn exactly as returned (including thinking blocks).
             messages.append({"role": "assistant", "content": resp.content})
             tool_uses = [b for b in resp.content if b.type == "tool_use"]
             if resp.stop_reason != "tool_use" or not tool_uses:
-                final_text = "".join(b.text for b in resp.content if b.type == "text").strip()
-                stopped = resp.stop_reason
-                break
+                return "".join(b.text for b in resp.content if b.type == "text").strip(), resp.stop_reason
             results = []
             for tu in tool_uses:
                 t0 = time.perf_counter()
                 output = self._run_tool(tu.name, dict(tu.input))
-                tool_ms += int((time.perf_counter() - t0) * 1000)
+                u["tool_ms"] += int((time.perf_counter() - t0) * 1000)
                 self.calls.append({"tool": tu.name, "input": dict(tu.input), "output": output[:300]})
+                self.tool_texts.append(output)
                 if verbose:
                     print(f"  -> {tu.name}({json.dumps(dict(tu.input))})\n     {output[:200]}")
                 results.append({"type": "tool_result", "tool_use_id": tu.id, "content": output})
             messages.append({"role": "user", "content": results})
+        return "", "max_steps"
+
+    def _check(self, question: str, text: str):
+        return verify(text, [question] + self.tool_texts, self.key_values)
+
+    def run(self, question: str, verbose: bool = False) -> dict:
+        self._reset()
+        messages = [{"role": "user", "content": question}]
+        final_text, stopped = self._loop(messages, MAX_STEPS, verbose)
         if not final_text:
             final_text = f"{REFUSAL}: the agent did not reach an answer within {MAX_STEPS} steps."
+        refused = final_text.upper().startswith(REFUSAL)
 
+        # Verification: every number in the answer must trace back to a tool output. If some don't,
+        # tell the agent which ones and give it a few rounds to support or remove them.
+        verification, first_status = None, None
+        if self.verify and not refused:
+            check = self._check(question, final_text)
+            first_status = check.status
+            if check.status == "unverified" and stopped != "max_steps":
+                if verbose:
+                    print(f"  !! verification: unsupported {check.unsupported} -> asking the agent to fix")
+                messages.append({"role": "user", "content": feedback(check)})
+                fixed, fixed_stop = self._loop(messages, FIX_STEPS, verbose)
+                if fixed and not fixed.upper().startswith(REFUSAL):
+                    final_text, stopped = fixed, fixed_stop
+                    check = self._check(question, final_text)
+            verification = {**check.as_dict(), "first_status": first_status}
+
+        u = self.usage
         # Retrieved chunks, in the shape the eval expects (sources with chunk_id and text).
         sources = [{"chunk_id": p["chunk_id"], "ticker": p["ticker"], "form": p["form"], "period": p["period"],
                     "section": p["section"], "subsection": p["subsection"], "is_table": None,
@@ -279,6 +309,7 @@ class Agent:
             "question": question,
             "answer": final_text,
             "refused": final_text.upper().startswith(REFUSAL),
+            "verification": verification,
             "cited": [],
             "sources": sources,
             "facts": self.facts,
@@ -289,13 +320,13 @@ class Agent:
             "mode": "agent",
             "k": self.k,
             "route": "agent",
-            "input_tokens": tokens_in,
-            "output_tokens": tokens_out,
+            "input_tokens": u["in"],
+            "output_tokens": u["out"],
             "truncated": stopped == "max_tokens",
-            "cost_usd": cost,
-            "retrieval_ms": tool_ms,
-            "llm_ms": llm_ms,
-            "total_ms": tool_ms + llm_ms,
+            "cost_usd": u["cost"],
+            "retrieval_ms": u["tool_ms"],
+            "llm_ms": u["llm_ms"],
+            "total_ms": u["tool_ms"] + u["llm_ms"],
         }
 
 
@@ -306,9 +337,10 @@ def main() -> int:
     ap.add_argument("question")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--verbose", action="store_true", help="print each tool call")
+    ap.add_argument("--no-verify", action="store_true", help="skip the answer verification check")
     args = ap.parse_args()
 
-    agent = Agent(connect(), load_model(), args.model)
+    agent = Agent(connect(), load_model(), args.model, verify=not args.no_verify)
     out = agent.run(args.question, verbose=args.verbose)
     print("\n" + out["answer"] + "\n")
     for f in out["facts"]:
@@ -317,6 +349,14 @@ def main() -> int:
     for p in out["sources"]:
         label = next(x["label"] for x in agent.passages if x["chunk_id"] == p["chunk_id"])
         print(f" [{label}] {p['ticker']} {p['form']} {p['period']}  {p['section'][:80]}")
+    v = out["verification"]
+    if v:
+        note = {"verified": "every number traced to a tool result",
+                "derived": f"some numbers computed without the calculator: {', '.join(v['derived'])}",
+                "unverified": f"UNSUPPORTED numbers: {', '.join(v['unsupported'])}",
+                "no_numbers": "no numbers to check"}[v["status"]]
+        retried = " (after one fix round)" if v["first_status"] == "unverified" else ""
+        print(f"\nVerification: {v['status']}{retried}: {note}")
     print(f"\n{out['n_tool_calls']} tool calls, {out['input_tokens']:,} in / {out['output_tokens']:,} out tokens, "
           f"~${out['cost_usd']:.4f}, {out['total_ms'] / 1000:.1f}s")
     return 0
