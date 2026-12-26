@@ -4,8 +4,8 @@ GitHub's CI machines start empty, and the full database (540 filings, 132k chunk
 over 1 GB and kept out of git. The CI eval only needs the data behind its 10 questions
 (evals/ci_questions.txt), so this script copies just that into a few compressed files:
 
-    documents  the filings those questions use (gold filing + filings the agent retrieved before)
-    chunks     every chunk of those filings, embeddings included
+    documents  every filing of those companies (metadata only, needed to label fiscal quarters)
+    chunks     every chunk of the filings the questions use (gold filing + filings retrieved before)
     facts      all XBRL facts for those companies (the agent looks up other years too)
 
 Binary COPY keeps the 384-number embeddings exact and the files small.
@@ -76,7 +76,9 @@ def export() -> int:
     tickers = sorted({t for t, _ in QUESTIONS.values()})
     FIXTURE.mkdir(parents=True, exist_ok=True)
     where = {
-        "documents": ("accession = ANY(%s)", [accs]),
+        # All filings of these companies (metadata only): fiscal quarters are worked out from a filing's
+        # position among the company's other filings, so a lone 10-Q can't be labelled Q2.
+        "documents": ("ticker = ANY(%s)", [tickers]),
         "chunks": ("accession = ANY(%s)", [accs]),
         "facts": ("ticker = ANY(%s)", [tickers]),
     }
