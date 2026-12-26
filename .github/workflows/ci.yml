@@ -1,0 +1,95 @@
+# CI for Analyst Copilot.
+#
+#   unit-tests  every push and pull request. Free: no database, no API calls. Checks the calculator
+#               refuses code, the verifier catches made-up numbers, fiscal years map correctly.
+#   eval-gate   pushes to main (or run by hand from the Actions tab). Loads a small test database
+#               (evals/fixture/) and runs 10 FinanceBench questions through the real agent.
+#               Fails if fewer than 8/10 are correct, or if any answer has an unsupported number.
+#               Costs about $0.03 per run in Claude API credit.
+#
+# One-time setup: GitHub repo > Settings > Secrets and variables > Actions > New repository secret,
+# name ANTHROPIC_API_KEY, value = your Claude API key.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install dependencies (CPU-only PyTorch)
+        run: bash scripts/install_deps_cpu.sh
+      - name: Unit tests
+        run: python -m pytest -q tests
+
+  eval-gate:
+    needs: unit-tests
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:dev@localhost:5432/postgres
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the API key secret is set
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY}" ]; then
+            echo "::error::Add the ANTHROPIC_API_KEY secret: repo Settings > Secrets and variables > Actions"
+            exit 1
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install dependencies (CPU-only PyTorch)
+        run: bash scripts/install_deps_cpu.sh
+      - name: Cache the embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-bge-small-en-v1.5
+      - name: Load the test database
+        run: python evals/fixture.py load
+      - name: Eval gate (10 questions)
+        run: >-
+          python evals/financebench.py --agent
+          --ids evals/ci_questions.txt
+          --fail-under 0.8 --max-unverified 0
+          --note "CI ${GITHUB_SHA::7}"
+      - name: Keep the eval details
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: evals/results/*.jsonl

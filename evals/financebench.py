@@ -175,6 +175,11 @@ def main() -> int:
     ap.add_argument("--limit", type=int, help="only run the first N in-corpus questions")
     ap.add_argument("--note", default="", help="short label for this run in summary.md")
     ap.add_argument("--no-verify", action="store_true", help="agent: skip the answer verification check")
+    ap.add_argument("--ids", type=Path, help="only run the FinanceBench ids listed in this file (one per line)")
+    ap.add_argument("--fail-under", type=float, metavar="FRACTION",
+                    help="exit with an error if the share of correct answers is below this (CI gate)")
+    ap.add_argument("--max-unverified", type=int, metavar="N",
+                    help="exit with an error if more than N answers contain unsupported numbers (CI gate)")
     args = ap.parse_args()
 
     rows = load_financebench()
@@ -191,6 +196,15 @@ def main() -> int:
     print(f"FinanceBench: {len(rows)} questions, {len(runnable)} answerable from our corpus.")
     for reason, n in skipped.most_common():
         print(f"   skipped {n:3d}: {reason}")
+    if args.ids:
+        wanted = [x.strip() for x in args.ids.read_text().splitlines() if x.strip() and not x.startswith("#")]
+        found = {r.get("financebench_id") for r, _ in runnable}
+        missing = [w for w in wanted if w not in found]
+        if missing:
+            print(f"ERROR: {len(missing)} listed questions are not answerable from this database: {missing}")
+            return 2
+        runnable = [(r, acc) for r, acc in runnable if r.get("financebench_id") in set(wanted)]
+        print(f"   running the {len(runnable)} questions listed in {args.ids}")
     if args.limit:
         runnable = runnable[: args.limit]
     if not runnable:
@@ -297,7 +311,16 @@ def main() -> int:
                 f"{pct(totals['evidence_hit'])} | {p50 / 1000:.1f} / {p95 / 1000:.1f} | "
                 f"{cost / n:.5f} | {args.note}{' (' + vline + ')' if vline else ''} |\n")
     print(f"summary row      evals/results/summary.md")
-    return 0
+
+    # CI gate: fail the build when quality drops below the thresholds.
+    failures = []
+    if args.fail_under is not None and totals["correct"] / n < args.fail_under:
+        failures.append(f"correct {totals['correct']}/{n} is below {args.fail_under:.0%}")
+    if args.max_unverified is not None and totals["v_unverified"] > args.max_unverified:
+        failures.append(f"{totals['v_unverified']} answers have unsupported numbers (max {args.max_unverified})")
+    if args.fail_under is not None or args.max_unverified is not None:
+        print("GATE FAILED: " + "; ".join(failures) if failures else "GATE PASSED")
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
